@@ -6,9 +6,11 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::fs::Metadata;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::UNIX_EPOCH;
 
 use jwalk::WalkDir;
 
@@ -74,6 +76,20 @@ struct RawEntry {
     path: PathBuf,
     is_dir: bool,
     size_logical: u64,
+    mtime_unix: i64,
+}
+
+/// Modification time as seconds since the Unix epoch.
+/// Returns 0 when the metadata carries no usable mtime; times before the
+/// epoch come back negative.
+fn mtime_unix_of(metadata: &Metadata) -> i64 {
+    match metadata.modified() {
+        Ok(t) => match t.duration_since(UNIX_EPOCH) {
+            Ok(d) => d.as_secs() as i64,
+            Err(e) => -(e.duration().as_secs() as i64),
+        },
+        Err(_) => 0,
+    }
 }
 
 /// Allocated size. Scaffold rule: fall back to the logical size.
@@ -115,15 +131,18 @@ impl ScanBackend for WalkerBackend {
                         continue; // root node is created explicitly below
                     }
                     let is_dir = e.file_type().is_dir();
+                    let metadata = e.metadata().ok();
                     let size_logical = if is_dir {
                         0
                     } else {
-                        e.metadata().map(|m| m.len()).unwrap_or(0)
+                        metadata.as_ref().map(|m| m.len()).unwrap_or(0)
                     };
+                    let mtime_unix = metadata.as_ref().map(mtime_unix_of).unwrap_or(0);
                     raw.push(RawEntry {
                         path: e.path(),
                         is_dir,
                         size_logical,
+                        mtime_unix,
                     });
                 }
                 Err(err) => {
@@ -152,7 +171,8 @@ impl ScanBackend for WalkerBackend {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| root.to_string_lossy().into_owned());
-        let root_id = index.add_node(NO_PARENT, root_name, 0, 0, true);
+        let root_mtime = std::fs::metadata(root).map(|m| mtime_unix_of(&m)).unwrap_or(0);
+        let root_id = index.add_node(NO_PARENT, root_name, 0, 0, root_mtime, true);
         let mut ids: HashMap<PathBuf, u32> = HashMap::new();
         ids.insert(root.to_path_buf(), root_id);
 
@@ -177,6 +197,7 @@ impl ScanBackend for WalkerBackend {
                 name,
                 entry.size_logical,
                 allocated_size(entry.size_logical, entry.is_dir),
+                entry.mtime_unix,
                 entry.is_dir,
             );
             if entry.is_dir {
@@ -234,6 +255,16 @@ mod tests {
             "c.txt"
         );
         assert_eq!(idx.extension_stats()[0], ("txt".to_string(), 300, 2));
+        let a_txt = idx
+            .nodes
+            .iter()
+            .find(|n| n.name == "a.txt")
+            .expect("a.txt exists");
+        assert!(
+            a_txt.mtime_unix > 0,
+            "scanned files carry their filesystem mtime, got {}",
+            a_txt.mtime_unix
+        );
     }
 
     #[test]
