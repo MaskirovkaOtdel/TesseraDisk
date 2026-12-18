@@ -1,0 +1,26 @@
+[package]
+name = "tesseradisk"
+version = "0.1.0"
+description = "TesseraDisk - fast, cross-platform disk space analyzer"
+authors = ["Theodoros Efstathiadis"]
+edition = "2021"
+
+[lib]
+name = "tesseradisk_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2.13.1", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tessera-core = { path = "../crates/tessera-core" }
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true

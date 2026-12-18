@@ -1,0 +1,226 @@
+//! Arena index: the single source of truth for a scan.
+//!
+//! All views (tree, treemap, extension stats, top files) derive from this
+//! index. Nodes are stored in a flat `Vec`; a node's children always have a
+//! higher index than the node itself, which makes bottom-up aggregation a
+//! single reverse pass.
+
+use std::collections::HashMap;
+
+/// Sentinel parent id for the root node (no parent).
+pub const NO_PARENT: u32 = u32::MAX;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Node {
+    /// Index of the parent node, or `NO_PARENT` for the root.
+    pub parent: u32,
+    /// File or directory name (not a full path).
+    pub name: String,
+    /// Logical size in bytes. For directories this is the aggregate of all
+    /// descendants after [`Index::compute_aggregates`] has run.
+    pub size_logical: u64,
+    /// Allocated size in bytes (same aggregation rule as `size_logical`).
+    pub size_allocated: u64,
+    pub is_dir: bool,
+    pub children_count: u32,
+}
+
+#[derive(Debug, Default)]
+pub struct Index {
+    pub nodes: Vec<Node>,
+    /// Non-fatal problems seen during the scan (unreadable entries etc.).
+    /// Collected instead of aborting the scan.
+    pub errors: Vec<String>,
+}
+
+impl Index {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Append a node. `parent` must already exist (or be `NO_PARENT` for the
+    /// root), which preserves the parent-index < child-index invariant.
+    /// Returns the new node's id.
+    pub fn add_node(
+        &mut self,
+        parent: u32,
+        name: impl Into<String>,
+        size_logical: u64,
+        size_allocated: u64,
+        is_dir: bool,
+    ) -> u32 {
+        let id = self.nodes.len() as u32;
+        if parent != NO_PARENT {
+            self.nodes[parent as usize].children_count += 1;
+        }
+        self.nodes.push(Node {
+            parent,
+            name: name.into(),
+            size_logical,
+            size_allocated,
+            is_dir,
+            children_count: 0,
+        });
+        id
+    }
+
+    pub fn root_id(&self) -> Option<u32> {
+        if self.nodes.is_empty() {
+            None
+        } else {
+            Some(0)
+        }
+    }
+
+    pub fn node(&self, id: u32) -> Option<&Node> {
+        self.nodes.get(id as usize)
+    }
+
+    /// Bottom-up aggregation: every directory's size becomes the sum of its
+    /// whole subtree. Directory nodes must be created with size 0; file sizes
+    /// are taken as given. Runs in O(n) thanks to the arena invariant.
+    pub fn compute_aggregates(&mut self) {
+        for i in (0..self.nodes.len()).rev() {
+            let parent = self.nodes[i].parent;
+            if parent != NO_PARENT {
+                let logical = self.nodes[i].size_logical;
+                let allocated = self.nodes[i].size_allocated;
+                let p = &mut self.nodes[parent as usize];
+                p.size_logical += logical;
+                p.size_allocated += allocated;
+            }
+        }
+    }
+
+    /// Ids of the direct children of `node_id`, sorted by logical size
+    /// descending (ties broken by name for determinism).
+    pub fn children_of(&self, node_id: u32) -> Vec<u32> {
+        let mut ids: Vec<u32> = self
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| n.parent == node_id)
+            .map(|(i, _)| i as u32)
+            .collect();
+        ids.sort_by(|&a, &b| {
+            let (na, nb) = (&self.nodes[a as usize], &self.nodes[b as usize]);
+            nb.size_logical
+                .cmp(&na.size_logical)
+                .then_with(|| na.name.cmp(&nb.name))
+        });
+        ids
+    }
+
+    /// Ids of the largest files (directories excluded), size descending.
+    pub fn top_files(&self, limit: usize) -> Vec<u32> {
+        let mut ids: Vec<u32> = self
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| !n.is_dir)
+            .map(|(i, _)| i as u32)
+            .collect();
+        ids.sort_by(|&a, &b| {
+            let (na, nb) = (&self.nodes[a as usize], &self.nodes[b as usize]);
+            nb.size_logical
+                .cmp(&na.size_logical)
+                .then_with(|| na.name.cmp(&nb.name))
+        });
+        ids.truncate(limit);
+        ids
+    }
+
+    /// `(extension, total_logical_size, file_count)` over all files, sorted
+    /// by total size descending. Files without an extension are grouped
+    /// under an empty extension string.
+    pub fn extension_stats(&self) -> Vec<(String, u64, u64)> {
+        let mut map: HashMap<String, (u64, u64)> = HashMap::new();
+        for n in self.nodes.iter().filter(|n| !n.is_dir) {
+            let ext = extension_of(&n.name);
+            let entry = map.entry(ext).or_default();
+            entry.0 += n.size_logical;
+            entry.1 += 1;
+        }
+        let mut out: Vec<(String, u64, u64)> =
+            map.into_iter().map(|(e, (s, c))| (e, s, c)).collect();
+        out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        out
+    }
+}
+
+/// Lowercased extension without the dot; empty string when there is none.
+/// A leading-dot name like `.gitignore` counts as extensionless.
+pub fn extension_of(name: &str) -> String {
+    match name.rfind('.') {
+        Some(0) | None => String::new(),
+        Some(i) => name[i + 1..].to_lowercase(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_index() -> Index {
+        // root/
+        //   a.txt 100
+        //   b.log 50
+        //   sub/
+        //     c.txt 200
+        //     d.bin 10
+        let mut idx = Index::new();
+        let root = idx.add_node(NO_PARENT, "root", 0, 0, true);
+        idx.add_node(root, "a.txt", 100, 100, false);
+        idx.add_node(root, "b.log", 50, 50, false);
+        let sub = idx.add_node(root, "sub", 0, 0, true);
+        idx.add_node(sub, "c.txt", 200, 200, false);
+        idx.add_node(sub, "d.bin", 10, 10, false);
+        idx.compute_aggregates();
+        idx
+    }
+
+    #[test]
+    fn aggregates_roll_up_bottom_up() {
+        let idx = sample_index();
+        let root = idx.node(0).unwrap();
+        assert_eq!(root.size_logical, 360);
+        let sub = idx
+            .nodes
+            .iter()
+            .find(|n| n.name == "sub")
+            .expect("sub exists");
+        assert_eq!(sub.size_logical, 210);
+        assert_eq!(root.children_count, 3);
+    }
+
+    #[test]
+    fn children_sorted_by_size_desc() {
+        let idx = sample_index();
+        let names: Vec<&str> = idx
+            .children_of(0)
+            .iter()
+            .map(|&id| idx.node(id).unwrap().name.as_str())
+            .collect();
+        assert_eq!(names, vec!["sub", "a.txt", "b.log"]);
+    }
+
+    #[test]
+    fn top_files_excludes_dirs_and_limits() {
+        let idx = sample_index();
+        let top = idx.top_files(2);
+        let names: Vec<&str> = top
+            .iter()
+            .map(|&id| idx.node(id).unwrap().name.as_str())
+            .collect();
+        assert_eq!(names, vec!["c.txt", "a.txt"]);
+    }
+
+    #[test]
+    fn extension_stats_aggregates() {
+        let idx = sample_index();
+        let stats = idx.extension_stats();
+        assert_eq!(stats[0], ("txt".to_string(), 300, 2));
+        assert_eq!(stats[1], ("log".to_string(), 50, 1));
+        assert_eq!(stats[2], ("bin".to_string(), 10, 1));
+    }
+}
