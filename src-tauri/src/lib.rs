@@ -120,6 +120,18 @@ fn index_children(
         .collect()
 }
 
+/// A single node by id (defaults to the root), for headers and totals.
+#[tauri::command]
+fn index_node(node_id: Option<u32>, state: State<'_, AppState>) -> Option<NodeDto> {
+    let guard = state.index.lock().ok()?;
+    let index = guard.as_ref()?;
+    let id = match node_id {
+        Some(id) => id,
+        None => index.root_id()?,
+    };
+    to_dto(index, id)
+}
+
 #[tauri::command]
 fn index_top_files(limit: usize, state: State<'_, AppState>) -> Vec<NodeDto> {
     let guard = match state.index.lock() {
@@ -165,6 +177,7 @@ pub fn run() {
             scan_cancel,
             scan_status,
             index_children,
+            index_node,
             index_top_files,
             index_extension_stats
         ])
