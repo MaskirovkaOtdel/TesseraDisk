@@ -132,20 +132,30 @@ button:disabled {
 
 .treemap-panel {
   flex: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 0.5rem;
+  position: relative;
+  min-height: 0;
 }
 
 .treemap-canvas {
-  border: 1px dashed #94a3b8;
-  max-width: 92%;
+  display: block;
+  width: 100%;
+  height: 420px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
 }
 
-.treemap-placeholder {
-  color: #64748b;
+.treemap-tooltip {
+  position: absolute;
+  z-index: 5;
+  pointer-events: none;
+  background: #0f172a;
+  color: #f8fafc;
+  padding: 0.35rem 0.55rem;
+  border-radius: 6px;
+  font-size: 0.82rem;
+  line-height: 1.35;
+  white-space: nowrap;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.3);
 }
 
 .panels {

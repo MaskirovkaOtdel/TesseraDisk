@@ -6,5 +6,5 @@
 pub mod index;
 pub mod scanner;
 
-pub use index::{Index, Node, NO_PARENT};
+pub use index::{Index, Node, TreemapTile, NO_PARENT};
 pub use scanner::{ScanBackend, ScanError, ScanProgress, WalkerBackend};
