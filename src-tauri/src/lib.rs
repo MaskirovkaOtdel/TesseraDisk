@@ -27,6 +27,7 @@ struct NodeDto {
     name: String,
     size_logical: u64,
     size_allocated: u64,
+    mtime_unix: i64,
     is_dir: bool,
     children_count: u32,
 }
@@ -49,6 +50,7 @@ fn to_dto(index: &Index, id: u32) -> Option<NodeDto> {
         name: n.name.clone(),
         size_logical: n.size_logical,
         size_allocated: n.size_allocated,
+        mtime_unix: n.mtime_unix,
         is_dir: n.is_dir,
         children_count: n.children_count,
     })

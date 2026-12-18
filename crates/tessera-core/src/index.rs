@@ -21,6 +21,9 @@ pub struct Node {
     pub size_logical: u64,
     /// Allocated size in bytes (same aggregation rule as `size_logical`).
     pub size_allocated: u64,
+    /// Modification time in seconds since the Unix epoch.
+    /// 0 when the filesystem did not provide one.
+    pub mtime_unix: i64,
     pub is_dir: bool,
     pub children_count: u32,
 }
@@ -47,6 +50,7 @@ impl Index {
         name: impl Into<String>,
         size_logical: u64,
         size_allocated: u64,
+        mtime_unix: i64,
         is_dir: bool,
     ) -> u32 {
         let id = self.nodes.len() as u32;
@@ -58,6 +62,7 @@ impl Index {
             name: name.into(),
             size_logical,
             size_allocated,
+            mtime_unix,
             is_dir,
             children_count: 0,
         });
@@ -169,12 +174,12 @@ mod tests {
         //     c.txt 200
         //     d.bin 10
         let mut idx = Index::new();
-        let root = idx.add_node(NO_PARENT, "root", 0, 0, true);
-        idx.add_node(root, "a.txt", 100, 100, false);
-        idx.add_node(root, "b.log", 50, 50, false);
-        let sub = idx.add_node(root, "sub", 0, 0, true);
-        idx.add_node(sub, "c.txt", 200, 200, false);
-        idx.add_node(sub, "d.bin", 10, 10, false);
+        let root = idx.add_node(NO_PARENT, "root", 0, 0, 0, true);
+        idx.add_node(root, "a.txt", 100, 100, 1_700_000_000, false);
+        idx.add_node(root, "b.log", 50, 50, 0, false);
+        let sub = idx.add_node(root, "sub", 0, 0, 0, true);
+        idx.add_node(sub, "c.txt", 200, 200, 0, false);
+        idx.add_node(sub, "d.bin", 10, 10, 0, false);
         idx.compute_aggregates();
         idx
     }
@@ -191,6 +196,23 @@ mod tests {
             .expect("sub exists");
         assert_eq!(sub.size_logical, 210);
         assert_eq!(root.children_count, 3);
+    }
+
+    #[test]
+    fn mtime_is_stored_on_nodes() {
+        let idx = sample_index();
+        let a = idx
+            .nodes
+            .iter()
+            .find(|n| n.name == "a.txt")
+            .expect("a.txt exists");
+        assert_eq!(a.mtime_unix, 1_700_000_000);
+        let b = idx
+            .nodes
+            .iter()
+            .find(|n| n.name == "b.log")
+            .expect("b.log exists");
+        assert_eq!(b.mtime_unix, 0);
     }
 
     #[test]
