@@ -1,0 +1,57 @@
+name: auto-release
+
+# Release Please only ever proposes a release PR; merging it is the human
+# gate by upstream design. This workflow removes that manual step for this
+# repo: when a Release Please PR (label "autorelease: pending", authored by
+# github-actions[bot]) has fully green checks, merge it. The merge makes
+# Release Please cut the tag and the GitHub release. Any red or cancelled
+# check leaves the PR open for a human.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  checks: read
+  statuses: read
+
+concurrency:
+  group: auto-release-${{ github.event.pull_request.number || 'dispatch' }}
+  cancel-in-progress: false
+
+jobs:
+  merge-release-pr:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Merge green Release Please PRs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          if [ -n "$EVENT_PR" ]; then
+            prs="$EVENT_PR"
+          else
+            prs=$(gh pr list --repo "$GITHUB_REPOSITORY" --label "autorelease: pending" --state open --json number --jq '.[].number')
+          fi
+          if [ -z "$prs" ]; then
+            echo "No open Release Please PRs."
+            exit 0
+          fi
+          for pr in $prs; do
+            author=$(gh pr view "$pr" --repo "$GITHUB_REPOSITORY" --json author --jq '.author.login')
+            labels=$(gh pr view "$pr" --repo "$GITHUB_REPOSITORY" --json labels --jq '[.labels[].name] | join(",")')
+            if [ "$author" != "github-actions" ] || ! printf '%s' "$labels" | grep -q "autorelease: pending"; then
+              echo "PR #$pr is not a pending Release Please PR (author=$author labels=$labels); skipping."
+              continue
+            fi
+            echo "Waiting for checks on PR #$pr ..."
+            gh pr checks "$pr" --repo "$GITHUB_REPOSITORY" --watch --interval 20
+            echo "Checks green; merging PR #$pr."
+            gh pr merge "$pr" --repo "$GITHUB_REPOSITORY" --merge
+          done
