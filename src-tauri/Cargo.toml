@@ -1,6 +1,6 @@
 [package]
 name = "tesseradisk"
-version = "0.1.0"
+version = "0.2.0"
 description = "TesseraDisk - fast, cross-platform disk space analyzer"
 authors = ["Theodoros Efstathiadis"]
 edition = "2021"

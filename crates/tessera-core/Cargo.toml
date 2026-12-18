@@ -1,6 +1,6 @@
 [package]
 name = "tessera-core"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "TesseraDisk scan core: parallel walker and Rust-owned arena index. No Tauri/UI dependencies."
 license = "MIT"
