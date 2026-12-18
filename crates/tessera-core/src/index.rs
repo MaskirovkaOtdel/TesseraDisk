@@ -28,6 +28,19 @@ pub struct Node {
     pub children_count: u32,
 }
 
+/// One tile of a treemap view over a directory's direct children.
+/// `node_id` is `None` only for the synthetic "Other" tile that
+/// aggregates the children cut off by the tile cap.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TreemapTile {
+    pub node_id: Option<u32>,
+    pub name: String,
+    pub size_logical: u64,
+    pub size_allocated: u64,
+    pub is_dir: bool,
+    pub children_count: u32,
+}
+
 #[derive(Debug, Default)]
 pub struct Index {
     pub nodes: Vec<Node>,
@@ -135,6 +148,52 @@ impl Index {
         ids
     }
 
+    /// Tiles for a treemap of `node_id`'s direct children, largest first.
+    /// Zero-size children are dropped (they would have no area). When the
+    /// remaining count exceeds `max_tiles`, the top `max_tiles - 1` are
+    /// returned plus one synthetic tile (node_id `None`, name
+    /// "Other (N items)") summing the rest, so tile sizes always add up
+    /// to the directory total.
+    pub fn treemap_tiles(&self, node_id: u32, max_tiles: usize) -> Vec<TreemapTile> {
+        if max_tiles == 0 {
+            return Vec::new();
+        }
+        let ids: Vec<u32> = self
+            .children_of(node_id)
+            .into_iter()
+            .filter(|&id| self.nodes[id as usize].size_logical > 0)
+            .collect();
+        let to_tile = |id: u32| {
+            let n = &self.nodes[id as usize];
+            TreemapTile {
+                node_id: Some(id),
+                name: n.name.clone(),
+                size_logical: n.size_logical,
+                size_allocated: n.size_allocated,
+                is_dir: n.is_dir,
+                children_count: n.children_count,
+            }
+        };
+        if ids.len() <= max_tiles {
+            return ids.into_iter().map(to_tile).collect();
+        }
+        let mut tiles: Vec<TreemapTile> =
+            ids.iter().take(max_tiles - 1).copied().map(to_tile).collect();
+        let rest = &ids[max_tiles - 1..];
+        tiles.push(TreemapTile {
+            node_id: None,
+            name: format!("Other ({} items)", rest.len()),
+            size_logical: rest.iter().map(|&id| self.nodes[id as usize].size_logical).sum(),
+            size_allocated: rest
+                .iter()
+                .map(|&id| self.nodes[id as usize].size_allocated)
+                .sum(),
+            is_dir: false,
+            children_count: rest.len() as u32,
+        });
+        tiles
+    }
+
     /// `(extension, total_logical_size, file_count)` over all files, sorted
     /// by total size descending. Files without an extension are grouped
     /// under an empty extension string.
@@ -235,6 +294,79 @@ mod tests {
             .map(|&id| idx.node(id).unwrap().name.as_str())
             .collect();
         assert_eq!(names, vec!["c.txt", "a.txt"]);
+    }
+
+    #[test]
+    fn treemap_tiles_under_cap_returns_all_nonzero() {
+        let idx = sample_index();
+        let tiles = idx.treemap_tiles(0, 10);
+        let names: Vec<&str> = tiles.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, vec!["sub", "a.txt", "b.log"]);
+        assert!(tiles.iter().all(|t| t.node_id.is_some()));
+        let sum: u64 = tiles.iter().map(|t| t.size_logical).sum();
+        assert_eq!(sum, 360);
+    }
+
+    #[test]
+    fn treemap_tiles_cap_adds_other_with_rest_sum() {
+        // root with 6 files sized 60, 50, 40, 30, 20, 10 (total 210).
+        let mut idx = Index::new();
+        let root = idx.add_node(NO_PARENT, "root", 0, 0, 0, true);
+        for (i, size) in [60u64, 50, 40, 30, 20, 10].iter().enumerate() {
+            idx.add_node(root, format!("f{i}.dat"), *size, *size, 0, false);
+        }
+        idx.compute_aggregates();
+
+        let tiles = idx.treemap_tiles(root, 3);
+        assert_eq!(tiles.len(), 3);
+        assert_eq!(tiles[0].size_logical, 60);
+        assert_eq!(tiles[1].size_logical, 50);
+        let other = &tiles[2];
+        assert_eq!(other.node_id, None);
+        assert_eq!(other.name, "Other (4 items)");
+        assert_eq!(other.size_logical, 40 + 30 + 20 + 10);
+        assert_eq!(other.size_allocated, 100);
+        assert_eq!(other.children_count, 4);
+        assert!(!other.is_dir);
+        let sum: u64 = tiles.iter().map(|t| t.size_logical).sum();
+        assert_eq!(sum, 210);
+    }
+
+    #[test]
+    fn treemap_tiles_drops_zero_size_children() {
+        let mut idx = Index::new();
+        let root = idx.add_node(NO_PARENT, "root", 0, 0, 0, true);
+        idx.add_node(root, "empty.txt", 0, 0, 0, false);
+        idx.add_node(root, "real.txt", 42, 42, 0, false);
+        idx.compute_aggregates();
+        let tiles = idx.treemap_tiles(root, 10);
+        assert_eq!(tiles.len(), 1);
+        assert_eq!(tiles[0].name, "real.txt");
+    }
+
+    #[test]
+    fn treemap_tiles_100k_nodes_capped_at_200() {
+        // Synthetic index built with add_node only: root plus 100k file
+        // children with sizes 1..=100000.
+        let mut idx = Index::new();
+        let root = idx.add_node(NO_PARENT, "root", 0, 0, 0, true);
+        let mut total: u64 = 0;
+        for i in 1..=100_000u64 {
+            idx.add_node(root, format!("file-{i}.dat"), i, i, 0, false);
+            total += i;
+        }
+        idx.compute_aggregates();
+        assert_eq!(idx.node(root).unwrap().size_logical, total);
+
+        let tiles = idx.treemap_tiles(root, 200);
+        assert_eq!(tiles.len(), 200);
+        let sum: u64 = tiles.iter().map(|t| t.size_logical).sum();
+        assert_eq!(sum, total);
+        let other = tiles.last().unwrap();
+        assert_eq!(other.node_id, None);
+        assert_eq!(other.name, "Other (99801 items)");
+        // Largest child comes first.
+        assert_eq!(tiles[0].size_logical, 100_000);
     }
 
     #[test]

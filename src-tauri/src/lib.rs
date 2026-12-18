@@ -39,6 +39,18 @@ struct ExtensionStatDto {
     count: u64,
 }
 
+/// Mirror of `tessera_core::TreemapTile`. `node_id` is `None` only for
+/// the synthetic "Other" tile aggregating the capped-off children.
+#[derive(Serialize)]
+struct TreemapTileDto {
+    node_id: Option<u32>,
+    name: String,
+    size_logical: u64,
+    size_allocated: u64,
+    is_dir: bool,
+    children_count: u32,
+}
+
 fn to_dto(index: &Index, id: u32) -> Option<NodeDto> {
     index.node(id).map(|n| NodeDto {
         id,
@@ -132,6 +144,40 @@ fn index_node(node_id: Option<u32>, state: State<'_, AppState>) -> Option<NodeDt
     to_dto(index, id)
 }
 
+/// Treemap tiles for one directory (defaults to the root), capped at
+/// `max_tiles` entries (clamped to 1..=1000) with the tail folded into
+/// a single "Other" tile by the core index.
+#[tauri::command]
+fn index_treemap(
+    node_id: Option<u32>,
+    max_tiles: usize,
+    state: State<'_, AppState>,
+) -> Vec<TreemapTileDto> {
+    let guard = match state.index.lock() {
+        Ok(g) => g,
+        Err(_) => return Vec::new(),
+    };
+    let Some(index) = guard.as_ref() else {
+        return Vec::new();
+    };
+    let Some(root) = index.root_id() else {
+        return Vec::new();
+    };
+    let parent = node_id.unwrap_or(root);
+    index
+        .treemap_tiles(parent, max_tiles.clamp(1, 1000))
+        .into_iter()
+        .map(|t| TreemapTileDto {
+            node_id: t.node_id,
+            name: t.name,
+            size_logical: t.size_logical,
+            size_allocated: t.size_allocated,
+            is_dir: t.is_dir,
+            children_count: t.children_count,
+        })
+        .collect()
+}
+
 #[tauri::command]
 fn index_top_files(limit: usize, state: State<'_, AppState>) -> Vec<NodeDto> {
     let guard = match state.index.lock() {
@@ -178,6 +224,7 @@ pub fn run() {
             scan_status,
             index_children,
             index_node,
+            index_treemap,
             index_top_files,
             index_extension_stats
         ])
